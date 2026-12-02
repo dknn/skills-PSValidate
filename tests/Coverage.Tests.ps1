@@ -126,6 +126,64 @@ Describe 'Package and version operations' {
         Test-Path -LiteralPath $extra | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $target 'skills/example/.skills-utils-install.json') | Should -BeTrue
     }
+    It 'records the release tag only for a clean checkout of a stable tag' {
+        $installer = Join-Path $root 'Copy-AgentsToUserProfile.ps1'
+        $source = Join-Path $TestDrive 'tagged-source'
+        $target = Join-Path $TestDrive 'tagged-target'
+        $receiptPath = Join-Path $target 'skills/example/.skills-utils-install.json'
+        $skillFile = Join-Path $source 'SKILL.md'
+        $null = New-Item -ItemType Directory -Force -Path (Join-Path $source 'scripts')
+        [System.IO.File]::WriteAllText($skillFile, "---`nname: example`n---`n")
+        [System.IO.File]::WriteAllText((Join-Path $source 'scripts/example.ps1'), "`$x = 1`n")
+        git -C $source init --quiet
+        git -C $source config core.autocrlf false
+        git -C $source add SKILL.md scripts
+        git -C $source -c user.name=Test -c user.email=test@example.invalid commit --quiet -m 'initial'
+        foreach ($tag in @('v2.3.4', 'v2.3.4-rc.1', 'V10.0.0', 'v010.0.0')) {
+            git -C $source tag $tag
+        }
+        $head = git -C $source rev-parse HEAD
+        $readTag = { (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).Tag }
+
+        & $installer -SourceRoot $source -TargetRoot $target
+        $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+        $receipt.Tag | Should -Be 'v2.3.4'
+        $receipt.Commit | Should -Be $head
+        $receipt.SeenTags.'v2.3.4' | Should -Be $head
+
+        # An ignored file is copied but is not part of the release.
+        Set-Content -LiteralPath (Join-Path $source '.git/info/exclude') -Value '*.log'
+        Set-Content -LiteralPath (Join-Path $source 'scripts/debug.log') -Value 'debug'
+        & $installer -SourceRoot $source -TargetRoot $target -RemoveExtraFiles
+        & $readTag | Should -Be 'v1.0.0'
+        Remove-Item -LiteralPath (Join-Path $source 'scripts/debug.log')
+
+        # A checkout filter (autocrlf) changes the bytes, so they no longer match the tag.
+        git -C $source config core.autocrlf true
+        Remove-Item -LiteralPath $skillFile
+        git -C $source checkout -- SKILL.md
+        & $installer -SourceRoot $source -TargetRoot $target -RemoveExtraFiles
+        & $readTag | Should -Be 'v1.0.0'
+        git -C $source config core.autocrlf false
+        Remove-Item -LiteralPath $skillFile
+        git -C $source checkout -- SKILL.md
+        & $installer -SourceRoot $source -TargetRoot $target -RemoveExtraFiles
+        & $readTag | Should -Be 'v2.3.4'
+
+        Add-Content -LiteralPath (Join-Path $source 'SKILL.md') -Value 'local change'
+        & $installer -SourceRoot $source -TargetRoot $target
+        (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).Tag | Should -Be 'v1.0.0'
+
+        git -C $source -c user.name=Test -c user.email=test@example.invalid commit --quiet -am 'feat: unreleased'
+        & $installer -SourceRoot $source -TargetRoot $target
+        (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).Tag | Should -Be 'v1.0.0'
+
+        $plain = Join-Path $TestDrive 'plain-source'
+        $null = New-Item -ItemType Directory -Force -Path $plain
+        Set-Content -LiteralPath (Join-Path $plain 'SKILL.md') -Value "---`nname: example`n---"
+        & $installer -SourceRoot $plain -TargetRoot $target
+        (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).Tag | Should -Be 'v1.0.0'
+    }
     It 'installs from the repository wrapper' {
         & (Join-Path $root 'Copy-AgentsToUserProfile.ps1') -TargetRoot (Join-Path $TestDrive 'wrapper')
         Test-Path -LiteralPath (Join-Path $TestDrive 'wrapper/skills/powershell-validate/SKILL.md') | Should -BeTrue
@@ -136,7 +194,7 @@ Describe 'Package and version operations' {
         $repoDir = Join-Path $TestDrive 'copilot-repo'
         $homeDir = Join-Path $TestDrive 'copilot-home'
         $promptsDir = Join-Path $TestDrive 'copilot-prompts'
-        $null = New-Item -ItemType Directory -Force -Path $repoDir, (Join-Path $homeDir '.copilot'), (Join-Path $homeDir 'AppData/Roaming/Code/User'), (Join-Path $homeDir '.codex'), (Join-Path $homeDir '.claude'), (Join-Path $homeDir '.gemini'), (Join-Path $homeDir '.agents/skills/powershell-validate')
+        $null = New-Item -ItemType Directory -Force -Path $repoDir, (Join-Path $homeDir '.copilot'), (Join-Path $homeDir 'AppData/Roaming/Code/User'), (Join-Path $homeDir '.codex'), (Join-Path $homeDir '.claude'), (Join-Path $homeDir '.gemini/config'), (Join-Path $homeDir '.agents/skills/powershell-validate')
         Set-Content -LiteralPath (Join-Path $homeDir '.agents/skills/powershell-validate/SKILL.md') -Value 'skill'
         Set-Content -LiteralPath (Join-Path $homeDir '.copilot/copilot-instructions.md') -Value '# Existing rule'
         Set-Content -LiteralPath (Join-Path $homeDir '.codex/AGENTS.md') -Value 'Always use powershell-validate for PowerShell work.'
@@ -147,7 +205,10 @@ Describe 'Package and version operations' {
         (Get-Content -LiteralPath (Join-Path $homeDir '.copilot/copilot-instructions.md') -Raw) | Should -Match 'Existing rule'
         (Get-Content -LiteralPath (Join-Path $promptsDir 'powershell.instructions.md') -Raw) | Should -Match 'applyTo:'
         Test-Path -LiteralPath (Join-Path $homeDir '.claude/skills/powershell-validate/SKILL.md') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $homeDir '.copilot/skills/powershell-validate/SKILL.md') | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $homeDir '.gemini/GEMINI.md') | Should -BeTrue
+        (Get-Content -LiteralPath (Join-Path $homeDir '.gemini/config/GEMINI.md') -Raw) | Should -Match '~/.gemini/config/skills/powershell-validate/SKILL.md'
+        Test-Path -LiteralPath (Join-Path $homeDir '.gemini/config/skills/powershell-validate/SKILL.md') | Should -BeTrue
         & $agentScript -RepositoryRoot $repoDir
         & $agentScript -RepositoryRoot $repoDir
         Test-Path -LiteralPath (Join-Path $repoDir '.github/copilot-instructions.md') | Should -BeTrue

@@ -1,234 +1,339 @@
-# PowerShell Validate Skill
+# PowerShell Validate
 
-This repository contains a PowerShell validator for script quality and common
-PowerShell pitfalls. It is designed for cross-platform use with PowerShell 7+.
+An agent skill that makes AI coding agents check the PowerShell they write.
+It works with **Claude Code**, **OpenAI Codex**, and **GitHub Copilot**.
 
-## Table of contents
+AI agents often produce PowerShell that looks right but does not work: smart
+quotes from copy-paste, a UTF-16 or BOM file written by another shell,
+`"$name: ..."` inside a string, `$x -eq $null` on an array, or a silent
+`ConvertTo-Json` that cuts off nested data. This skill gives the agent a
+validator script and a short workflow: run the validator, fix what it reports,
+run it again, and only then hand the code back.
 
-- [Install the agent skill](#install-the-agent-skill)
-  - [Quick start: install skill and configure agents](#quick-start-install-skill-and-configure-agents)
-  - [What `Install-AgentInstructions.ps1` does](#what-install-agentinstructionsps1-does)
-  - [Make the same installation available to Claude Code](#make-the-same-installation-available-to-claude-code)
-  - [Project installation](#project-installation)
-  - [Verify skill discovery](#verify-skill-discovery)
-- [Validate a script or folder](#validate-a-script-or-folder)
-- [License](#license)
+You can also run the validator yourself, in a pre-commit hook, or in CI.
+
+## Contents
+
+- [What the validator checks](#what-the-validator-checks)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Use with Claude Code](#use-with-claude-code)
+- [Use with Codex](#use-with-codex)
+- [Use with GitHub Copilot](#use-with-github-copilot)
+- [Install in a team repository](#install-in-a-team-repository)
+- [Run the validator directly](#run-the-validator-directly)
+- [Update](#update)
+- [Development](#development)
 - [Versions and releases](#versions-and-releases)
+- [Official documentation](#official-documentation)
+- [License](#license)
 
-## Install the agent skill
+## What the validator checks
 
-### Quick start: install skill and configure agents
+`scripts/Test-PowerShellValidation.ps1` makes two passes over each file.
 
-Run these two commands from the repository root to install the skill and
-configure all installed coding agents on your machine to use it automatically:
+**Encoding and characters** (raw bytes and text):
 
-```powershell
-# 1. Install the skill to $HOME\.agents\skills\powershell-validate
-pwsh -NoProfile -File .\Copy-AgentsToUserProfile.ps1
+- Smart quotes, guillemets, en and em dashes, ellipsis, and non-breaking spaces.
+- UTF-8 BOM presence, with an optional expected-BOM check.
+- Null bytes from UTF-16 saves, and mixed line endings.
+- Danish mojibake such as `Ã¦` and `Ã¸`, plus optional warnings for plain `æøå`.
 
-# 2. Configure all detected agents (Copilot, VS Code, Codex, Claude Code, Gemini)
-pwsh -NoProfile -File "$HOME\.agents\skills\powershell-validate\scripts\Install-AgentInstructions.ps1"
+**Code** (the real PowerShell parser and its AST, so comments and strings never
+cause false hits):
+
+| Rule | What it catches |
+| --- | --- |
+| `parse-error` | Real syntax errors, with line numbers |
+| `herestring-header` | Text after `@"` or `@'` on the same line |
+| `variable-colon` | `"$name: ..."` in a double-quoted string; use `"${name}: ..."` |
+| `null-comparison` | `$x -eq $null`; put `$null` on the left |
+| `assignment-in-condition` | `if ($x = ...)` where `-eq` was likely meant |
+| `convertto-json-depth` | `ConvertTo-Json` without `-Depth` |
+| `lastexitcode-check` | `tool.exe ... \| Out-Null` with no `$LASTEXITCODE` check |
+| `array-plus-equals` | `+=` array growth in a loop body (quadratic) |
+
+**Heuristic line checks**: `Rename-Item -NewName` given a full path
+(`rename-item-newname-path`), `.Keys`/`.Values` on a hashtable
+(`dictionary-member-shadowing`), and `.Count` on command output that is not
+wrapped in `@(...)` (`unwrapped-command-count`).
+
+Example output:
+
+```text
+[ERROR] C:\temp\demo.ps1:2 variable-colon - Double-quoted string contains $var: - use ${var}: to delimit the variable name.
+[WARNING] C:\temp\demo.ps1:2 null-comparison - Comparison has $null on the right. Use "$null -eq $x" so a collection on the left cannot change the result.
+[WARNING] C:\temp\demo.ps1:3 convertto-json-depth - ConvertTo-Json is used without -Depth (default depth truncates nested objects).
 ```
 
-`Copy-AgentsToUserProfile.ps1` copies the skill files and writes
-`.skills-utils-install.json` with SHA-256 file hashes so the installation can
-be updated later with `$update-dknn-skills` from
-[skills-utils](https://github.com/dknn/skills-utils) without unmanaged-file
-conflicts (see [Versions and releases](#versions-and-releases)).
+The full catalog, with examples and triage hints, is in
+[references/checks.md](references/checks.md). The instructions the agent
+follows are in [SKILL.md](SKILL.md).
 
-### What `Install-AgentInstructions.ps1` does
+## Requirements
 
-Running `Install-AgentInstructions.ps1` ensures your coding agents always load
-and follow `powershell-validate` whenever they create, edit, review, or execute
-PowerShell scripts, modules, or commands:
+- PowerShell 7 or later (`pwsh`) on Windows, macOS, or Linux.
+- Git, to clone this repository.
+- At least one of Claude Code, Codex, or GitHub Copilot.
 
-- **Detects installed agent products** on your machine and updates only the
-  products you actually have installed:
-  - **GitHub Copilot (`~/.copilot`):** updates `~/.copilot/copilot-instructions.md`.
-  - **VS Code Copilot (`AppData/Roaming/Code/User`):** writes `prompts/powershell.instructions.md` with `applyTo: "**/*.ps1,**/*.psm1,**/*.psd1"`.
-  - **Codex (`~/.codex`):** updates `~/.codex/AGENTS.md` (or skips if `Always use powershell-validate` is already present).
-  - **Claude Code (`~/.claude`):** updates `~/.claude/CLAUDE.md` and installs a skill copy to `~/.claude/skills/powershell-validate` when missing.
-  - **Antigravity / Gemini (`~/.gemini`):** updates `~/.gemini/GEMINI.md`.
-- **Preserves existing instructions:** manages only its own
-  `<!-- powershell-validate:start -->` ... `<!-- powershell-validate:end -->`
-  section and never overwrites unrelated rules.
-- **Supports repository-level setup (`-RepositoryRoot`):** pass
-  `-RepositoryRoot` to configure `.github/copilot-instructions.md`,
-  `.github/instructions/powershell.instructions.md`, and existing `AGENTS.md` /
-  `CLAUDE.md` files for a team repository:
+## Install
+
+Clone the repository and run two scripts from its root:
 
 ```powershell
-pwsh -NoProfile -File "$HOME\.agents\skills\powershell-validate\scripts\Install-AgentInstructions.ps1" `
-    -RepositoryRoot "C:\path\to\target-repository"
+git clone https://github.com/dknn/skills-PSValidate.git
+cd skills-PSValidate
+
+# 1. Copy the skill to ~/.agents/skills/powershell-validate
+pwsh -NoProfile -File ./Copy-AgentsToUserProfile.ps1
+
+# 2. Tell every installed agent to always use the skill for PowerShell work
+pwsh -NoProfile -File "$HOME/.agents/skills/powershell-validate/scripts/Install-AgentInstructions.ps1"
 ```
 
-| Product | Personal skill directory | Project skill directory | Reads `.agents/skills` |
-| --- | --- | --- | --- |
-| Codex | `~/.agents/skills` | `<repository>/.agents/skills` | Yes |
-| GitHub Copilot | `~/.agents/skills` or `~/.copilot/skills` | `<repository>/.agents/skills`, `.github/skills`, or `.claude/skills` | Yes |
-| Claude Code | `~/.claude/skills` | `<repository>/.claude/skills` | No; use a link or second copy |
+**Step 1** copies `SKILL.md`, `scripts/`, `references/`, and `agents/` to
+`~/.agents/skills/powershell-validate`. Existing files with the same name are
+overwritten; other files are kept unless you pass `-RemoveExtraFiles`. It also
+writes `.skills-utils-install.json` with file hashes, so the install can be
+updated later (see [Update](#update)).
 
-### Make the same installation available to Claude Code
-
-Claude Code discovers personal skills under `$HOME/.claude/skills`; its
-official discovery paths do not include `$HOME/.agents/skills`. Running
-`Install-AgentInstructions.ps1` automatically copies the skill to
-`$HOME/.claude/skills/powershell-validate` when `$HOME/.claude` exists.
-
-If you prefer a Windows directory junction to keep one canonical copy:
+The receipt records the real version (for example `v1.3.0`) only when the
+copied files match a stable release tag byte for byte. In every other case it
+records the baseline `v1.0.0`, so the updater offers the latest stable
+release. That includes a branch, an untagged commit, local changes, extra
+untracked files, and line endings converted by `core.autocrlf` (the Git for
+Windows default). To record the real version, clone the release tag without
+line-ending conversion:
 
 ```powershell
+git clone -c core.autocrlf=false --branch v1.3.0 https://github.com/dknn/skills-PSValidate.git
+```
+
+**Step 2** detects which agents are installed and adds a short rule to each
+one's global instruction file. The rule tells the agent to load the skill for
+every PowerShell task and to run the validator before finishing:
+
+| Agent | Detected by | File it updates |
+| --- | --- | --- |
+| Claude Code | `~/.claude` | `~/.claude/CLAUDE.md`, and copies the skill to `~/.claude/skills/powershell-validate` if it is missing |
+| Codex | `~/.codex` | `~/.codex/AGENTS.md` |
+| GitHub Copilot | `~/.copilot` | `~/.copilot/copilot-instructions.md`, and copies the skill to `~/.copilot/skills/powershell-validate` if it is missing |
+| VS Code Copilot (Windows) | `AppData/Roaming/Code/User` | `prompts/powershell.instructions.md` (applies to `*.ps1`, `*.psm1`, `*.psd1`) |
+| Gemini CLI | `~/.gemini` | `~/.gemini/GEMINI.md` |
+| Google Antigravity | `~/.gemini/config` | `~/.gemini/config/GEMINI.md`, and copies the skill to `~/.gemini/config/skills/powershell-validate` if it is missing |
+
+The script only writes inside its own
+`<!-- powershell-validate:start -->` ... `<!-- powershell-validate:end -->`
+block. Your other instructions are left alone, and running it again only
+refreshes that block. Use `-VSCodePromptsPath` to point it at a different
+VS Code prompts folder.
+
+Step 2 is optional. Without it, each agent still finds the skill and uses it
+when a request matches the skill description. With it, the agent uses the
+skill for every PowerShell task, including small one-off commands.
+
+## Use with Claude Code
+
+Claude Code reads personal skills from `~/.claude/skills`, not from
+`~/.agents/skills`. Step 2 of the install copies the skill there for you. To
+place it there yourself, pick one of these:
+
+```powershell
+# A second copy
+pwsh -NoProfile -File ./Copy-AgentsToUserProfile.ps1 -TargetRoot (Join-Path $HOME ".claude")
+```
+
+```powershell
+# Or a Windows junction to the shared copy
 $SharedSkill = Join-Path $HOME ".agents\skills\powershell-validate"
 $ClaudeSkills = Join-Path $HOME ".claude\skills"
-$ClaudeSkill = Join-Path $ClaudeSkills "powershell-validate"
-
 New-Item -ItemType Directory -Path $ClaudeSkills -Force | Out-Null
-if (-not (Test-Path -LiteralPath $ClaudeSkill)) {
-    New-Item -ItemType Junction -Path $ClaudeSkill -Target $SharedSkill | Out-Null
-}
+New-Item -ItemType Junction -Path (Join-Path $ClaudeSkills "powershell-validate") -Target $SharedSkill | Out-Null
 ```
 
-On macOS or Linux, create a symbolic link:
-
 ```bash
+# Or a symbolic link on macOS or Linux
 mkdir -p ~/.claude/skills
 ln -s ~/.agents/skills/powershell-validate ~/.claude/skills/powershell-validate
 ```
 
-Or install a second copy directly to Claude's skill root:
+**Use it:**
+
+- Ask for PowerShell work as usual, for example "write a script that cleans
+  up old log files". Claude loads the skill on its own when the request
+  matches, and always when the `CLAUDE.md` rule from step 2 is present.
+- Call it directly with `/powershell-validate`, optionally followed by a
+  file or folder: `/powershell-validate ./scripts`.
+- Restart Claude Code if `~/.claude/skills` did not exist when the session
+  started.
+
+## Use with Codex
+
+Codex reads personal skills from `~/.agents/skills`, so step 1 is all it needs.
+The file `agents/openai.yaml` gives Codex the display name and a default prompt.
+
+**Use it:**
+
+- Ask for PowerShell work as usual. Codex selects the skill when the request
+  matches, and always when the `~/.codex/AGENTS.md` rule from step 2 is
+  present.
+- Mention it in a prompt: `Use $powershell-validate to check deploy.ps1`.
+- Open `/skills` to confirm that Codex found it. Restart Codex if a newly
+  installed skill does not show up.
+
+## Use with GitHub Copilot
+
+**Copilot CLI** reads personal skills from `~/.agents/skills` or
+`~/.copilot/skills`, so step 1 is enough.
+
+- Run `/skills reload`, then `/skills get powershell-validate` (or
+  `/skills list`) to confirm that Copilot found it.
+- Name it in a prompt with a slash, for example
+  `Use the /powershell-validate skill to check deploy.ps1`, or just ask for
+  PowerShell work and Copilot selects it when the request matches.
+
+**Copilot in VS Code** (the Copilot agent harness) reads personal skills from
+`~/.copilot/skills`, not from `~/.agents/skills`. Step 2 copies the skill
+there when `~/.copilot` exists. If it did not exist when you ran step 2, add
+the copy yourself:
 
 ```powershell
-pwsh -NoProfile -File .\Copy-AgentsToUserProfile.ps1 `
-    -TargetRoot (Join-Path $HOME ".claude")
+pwsh -NoProfile -File ./Copy-AgentsToUserProfile.ps1 -TargetRoot (Join-Path $HOME ".copilot")
 ```
 
-### Project installation
+Then type `/` in the chat input to see the skill. On Windows, step 2 also
+writes `prompts/powershell.instructions.md` in the VS Code user folder
+(`%APPDATA%\Code\User`). VS Code only applies user-profile instructions in its
+older Local harness, which VS Code has deprecated, so do not rely on that file
+alone.
 
-To share the skill through a repository, copy the complete skill directory to:
+**Copilot coding agent on GitHub.com** only sees what is in the repository.
+Use the [team repository install](#install-in-a-team-repository) below.
 
-```text
-<repository>/.agents/skills/powershell-validate/
-```
+## Install in a team repository
 
-For example, run this from the skill repository root after selecting the target
-repository:
+To share the skill with everyone who works in a repository, commit it to the
+repository and add repository-level instructions.
 
 ```powershell
 $ProjectRoot = "C:\path\to\target-repository"
-$TargetRoot = Join-Path $ProjectRoot ".agents"
 
-pwsh -NoProfile -File .\Copy-AgentsToUserProfile.ps1 `
-    -TargetRoot $TargetRoot
+# 1. Copy the skill to <repository>/.agents/skills/powershell-validate
+pwsh -NoProfile -File ./Copy-AgentsToUserProfile.ps1 -TargetRoot (Join-Path $ProjectRoot ".agents")
+
+# 2. Add repository instructions
+pwsh -NoProfile -File ./scripts/Install-AgentInstructions.ps1 -RepositoryRoot $ProjectRoot
 ```
 
-As with the personal install, matching files are overwritten and stale files
-are retained. The command does not delete project files.
+With `-RepositoryRoot`, step 2 writes `.github/copilot-instructions.md` and
+`.github/instructions/powershell.instructions.md`, and adds the rule to
+`AGENTS.md` and `CLAUDE.md` if those files already exist. It does not touch
+your personal instruction files.
 
-Codex and GitHub Copilot both discover that project location. GitHub Copilot
-also accepts `.github/skills` and `.claude/skills`.
+Where each agent looks for project skills:
 
-Claude Code documents `.claude/skills` as its project location. For a project
-that must work with all three products, keep the canonical skill under
-`.agents/skills` and create this link from the repository root:
+| Agent | Project skill folder |
+| --- | --- |
+| Codex | `.agents/skills` |
+| GitHub Copilot (CLI and coding agent) | `.agents/skills`, `.github/skills`, or `.claude/skills` |
+| Copilot in VS Code | `.github/skills` |
+| Claude Code | `.claude/skills` only |
+
+The instruction files from step 2 name the skill's path, so an agent that
+follows them finds the skill even when its folder is not one the agent scans.
+
+For Claude Code, keep the skill in `.agents/skills` and add a junction (or a
+second copy) under `.claude/skills`. Run this from the repository root, and
+only if `.claude/skills/powershell-validate` does not exist yet:
 
 ```powershell
 $SharedSkill = (Resolve-Path ".agents\skills\powershell-validate").Path
-$ClaudeSkills = ".claude\skills"
-$ClaudeSkill = Join-Path $ClaudeSkills "powershell-validate"
-
-New-Item -ItemType Directory -Path $ClaudeSkills -Force | Out-Null
-if (-not (Test-Path -LiteralPath $ClaudeSkill)) {
-    New-Item -ItemType Junction -Path $ClaudeSkill -Target $SharedSkill | Out-Null
-}
+New-Item -ItemType Directory -Path ".claude\skills" -Force | Out-Null
+New-Item -ItemType Junction -Path ".claude\skills\powershell-validate" -Target $SharedSkill | Out-Null
 ```
 
-Do not create the link if that Claude skill path already contains files. A
-portable alternative is to keep a second complete copy under
-`.claude/skills/powershell-validate`.
+A junction does not survive a Git clone on other machines. If teammates use
+Claude Code, commit a second full copy under `.claude/skills/powershell-validate`
+instead.
 
-### Verify skill discovery
-
-First verify the installation paths:
+## Run the validator directly
 
 ```powershell
-Test-Path (Join-Path $HOME ".agents\skills\powershell-validate\SKILL.md")
-Test-Path (Join-Path $HOME ".claude\skills\powershell-validate\SKILL.md")
+# One file
+pwsh -NoProfile -File scripts/Test-PowerShellValidation.ps1 -Path ./deploy.ps1
+
+# A folder, recursively, and fail on warnings too
+pwsh -NoProfile -File scripts/Test-PowerShellValidation.ps1 -Path ./src -Recurse -FailOn Warning
 ```
 
-Both commands should return `True` when the personal shared install and Claude
-link or copy are ready.
+| Parameter | Values | Default | Purpose |
+| --- | --- | --- | --- |
+| `-Path` | file or folder | required | What to validate |
+| `-Recurse` | switch | off | Include subfolders |
+| `-ExpectedBom` | `Any`, `Present`, `Absent` | `Any` | Require or forbid a UTF-8 BOM. Use `Absent` for PowerShell 7+ |
+| `-WarnOnDanishLetters` | switch | off | Warn on plain `æøå` |
+| `-FailOn` | `Error`, `Warning`, `None` | `Error` | Which severity gives exit code 1 |
 
-- **Codex:** open `/skills` or type `$powershell-validate` in a prompt. Codex
-  detects changes automatically; restart Codex if a new skill does not appear.
-- **GitHub Copilot:** in Copilot CLI, run `/skills reload`, followed by
-  `/skills info powershell-validate` (or `/skills list`) to confirm discovery.
-  Invoke the skill as `/powershell-validate`. Copilot can also select it
-  automatically when the request matches the skill description.
-- **Claude Code:** invoke `/powershell-validate` or make a matching request.
-  Claude watches existing skill directories, but restart Claude Code if the
-  top-level skills directory was created after the session started.
+The exit code is `0` when nothing at or above the `-FailOn` level was found,
+and `1` otherwise, so the script works as a CI or pre-commit gate.
 
-Discovery is metadata-first: each product initially reads the `name` and
-`description` from `SKILL.md`, then loads the full instructions when the skill
-is invoked or the task matches its description.
+## Update
 
-Official references:
+`Copy-AgentsToUserProfile.ps1` writes an install receipt, so you can install
+and update with `$update-dknn-skills` from
+[skills-utils](https://github.com/dknn/skills-utils). It follows stable
+releases by default.
 
-- [Codex: Build skills](https://learn.chatgpt.com/docs/build-skills)
-- [GitHub Copilot: Adding agent skills](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/add-skills)
-- [Claude Code: Extend Claude with skills](https://code.claude.com/docs/en/slash-commands)
+To update by hand, pull this repository and run step 1 again. Step 2 does not
+replace the copies in `~/.claude/skills`, `~/.copilot/skills`, and
+`~/.gemini/config/skills` once they exist, so update them too with
+`-TargetRoot` set to `~/.claude`, `~/.copilot`, or `~/.gemini/config`, or use
+junctions.
 
-## Validate a script or folder
+## Development
 
-Run against a single file:
-
-```powershell
-pwsh -NoProfile -File scripts/Test-PowerShellValidation.ps1 -Path ./scripts/Test-PowerShellValidation.ps1
-```
-
-Run recursively on all PowerShell files in the repository:
+Run the validator on the repository itself:
 
 ```powershell
 pwsh -NoProfile -File scripts/Test-PowerShellValidation.ps1 -Path . -Recurse
 ```
 
-To run the behavior tests and measure command coverage, install Pester 6.2.0
-and run `pwsh -NoProfile -File ./tests/Invoke-Coverage.ps1`. The suite measures
-the production PowerShell scripts, including the installation wrapper, and
-fails when command coverage is 98 percent or lower. The report is written to
-`coverage/coverage.xml`; the GitHub Actions test workflow runs the same check
-on Windows and Linux.
+Run the behavior tests with command coverage (needs Pester 6.2.0):
 
-## License
+```powershell
+pwsh -NoProfile -File ./tests/Invoke-Coverage.ps1
+```
 
-This project is released under the [MIT License](LICENSE).
+The run fails when command coverage is 98 percent or lower and writes the
+report to `coverage/coverage.xml`. GitHub Actions runs the same check on
+Windows and Linux for every pull request.
 
 ## Versions and releases
 
-This repository is versioned independently with stable SemVer tags
-`vMAJOR.MINOR.PATCH`. All skills in the repository share that release. Skill
-Markdown and PowerShell are distributed as validated source, without compilation.
+Releases use stable SemVer tags (`vMAJOR.MINOR.PATCH`). The next version is
+calculated from conventional commits since the last tag: `fix`, `test`, and
+`docs` bump patch, `feat` bumps minor, and `!` or a `BREAKING CHANGE:` footer
+bumps major.
 
-The workflow calculates the next version from commits after the latest reachable
-stable tag: `fix`, `test`, and `docs` increment patch, `feat` increments minor,
-and a breaking change increments major. Breaking changes use `!` in a conventional commit
-header or a `BREAKING CHANGE:` footer. The highest increment wins; other commits
-do not trigger a release by themselves. Published tags are never moved or reused.
+To release, merge a pull request after `Validate (windows-latest)` and
+`Validate (ubuntu-latest)` pass, then run **Actions > Release > Run workflow**
+on `main`. The workflow validates the commit again, creates the tag, and
+publishes an immutable release. Tags are never moved or reused; publish a new
+version to correct a release.
 
-Merge a pull request after both `Validate (windows-latest)` and
-`Validate (ubuntu-latest)` pass. Then run **Actions > Release > Run workflow**
-on `main`. The workflow validates that exact commit again,
-creates a new tag, prepares a draft, publishes it, and verifies the release
-is immutable. Administrators enable immutability in repository settings; the
-Actions token intentionally has no administration permission. A failed publication can leave a tag or draft for manual inspection; the
-workflow never overwrites an existing tag. Publish a new version for corrections.
+`main` requires pull requests, passing checks, an up-to-date branch, and
+resolved conversations. Force pushes and deletion are blocked.
 
-Repository rules require PRs, passing checks, an up-to-date branch, and resolved
-review conversations on main. Force pushes and deletion are blocked. There are
-no bypass actors and no required external approvals, permitting solo maintenance.
-Version tags cannot be updated or deleted; releases are immutable after publication.
+## Official documentation
 
-Use `$update-dknn-skills` from [skills-utils](https://github.com/dknn/skills-utils)
-to install or update. New installations use Stable; Latest explicitly follows
-the default branch. Installed source choices and pinned versions persist.
-Commit SHAs and managed-file hashes identify installed content, not timestamps.
+- [Claude Code: skills](https://code.claude.com/docs/en/skills)
+- [Codex: build skills](https://learn.chatgpt.com/docs/build-skills)
+- [GitHub Copilot: about agent skills](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills)
+- [Copilot CLI: add skills](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills)
+- [VS Code: agent skills](https://code.visualstudio.com/docs/copilot/customization/agent-skills)
+- [Gemini CLI: agent skills](https://geminicli.com/docs/cli/skills/)
+- [Google Antigravity: agent skills](https://antigravity.google/docs/skills)
+
+## License
+
+[MIT](LICENSE)

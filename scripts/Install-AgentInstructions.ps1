@@ -92,9 +92,18 @@ if ($RepositoryRoot) {
     return
 }
 
+$SharedSkill = Join-Path $ResolvedHome ".agents/skills/powershell-validate"
+
 $CopilotRoot = Join-Path $ResolvedHome ".copilot"
 if (Test-Path -LiteralPath $CopilotRoot -PathType Container) {
     Set-ManagedMarkdownSection -Path (Join-Path $CopilotRoot "copilot-instructions.md") -Block $GeneralBlock
+    # VS Code's Copilot agent reads personal skills from ~/.copilot/skills only.
+    $CopilotSkill = Join-Path (Join-Path $CopilotRoot "skills") "powershell-validate"
+    if ((Test-Path -LiteralPath $SharedSkill -PathType Container) -and -not (Test-Path -LiteralPath $CopilotSkill)) {
+        New-Item -ItemType Directory -Path $CopilotSkill -Force | Out-Null
+        Copy-Item -Path (Join-Path $SharedSkill "*") -Destination $CopilotSkill -Recurse -Force
+        Write-Host "Installed Copilot skill copy: $CopilotSkill"
+    }
 }
 
 $CodeUserRoot = Join-Path $ResolvedHome "AppData/Roaming/Code/User"
@@ -113,7 +122,6 @@ $ClaudeRoot = Join-Path $ResolvedHome ".claude"
 if (Test-Path -LiteralPath $ClaudeRoot -PathType Container) {
     $ClaudeBlock = $GeneralBlock.Replace($SkillHint, "~/.claude/skills/powershell-validate/SKILL.md")
     Set-ManagedMarkdownSection -Path (Join-Path $ClaudeRoot "CLAUDE.md") -Block $ClaudeBlock
-    $SharedSkill = Join-Path $ResolvedHome ".agents/skills/powershell-validate"
     $ClaudeSkill = Join-Path (Join-Path $ClaudeRoot "skills") "powershell-validate"
     if ((Test-Path -LiteralPath $SharedSkill -PathType Container) -and -not (Test-Path -LiteralPath $ClaudeSkill)) {
         New-Item -ItemType Directory -Path $ClaudeSkill -Force | Out-Null
@@ -125,4 +133,17 @@ if (Test-Path -LiteralPath $ClaudeRoot -PathType Container) {
 $GeminiRoot = Join-Path $ResolvedHome ".gemini"
 if (Test-Path -LiteralPath $GeminiRoot -PathType Container) {
     Set-ManagedMarkdownSection -Path (Join-Path $GeminiRoot "GEMINI.md") -Block $GeneralBlock
+}
+
+# Antigravity keeps its global rules and skills in ~/.gemini/config.
+$AntigravityRoot = Join-Path (Join-Path $ResolvedHome ".gemini") "config"
+if (Test-Path -LiteralPath $AntigravityRoot -PathType Container) {
+    $AntigravityBlock = $GeneralBlock.Replace($SkillHint, "~/.gemini/config/skills/powershell-validate/SKILL.md")
+    Set-ManagedMarkdownSection -Path (Join-Path $AntigravityRoot "GEMINI.md") -Block $AntigravityBlock
+    $AntigravitySkill = Join-Path (Join-Path $AntigravityRoot "skills") "powershell-validate"
+    if ((Test-Path -LiteralPath $SharedSkill -PathType Container) -and -not (Test-Path -LiteralPath $AntigravitySkill)) {
+        New-Item -ItemType Directory -Path $AntigravitySkill -Force | Out-Null
+        Copy-Item -Path (Join-Path $SharedSkill "*") -Destination $AntigravitySkill -Recurse -Force
+        Write-Host "Installed Antigravity skill copy: $AntigravitySkill"
+    }
 }
