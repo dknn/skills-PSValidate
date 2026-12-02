@@ -131,20 +131,44 @@ Describe 'Package and version operations' {
         $source = Join-Path $TestDrive 'tagged-source'
         $target = Join-Path $TestDrive 'tagged-target'
         $receiptPath = Join-Path $target 'skills/example/.skills-utils-install.json'
-        $null = New-Item -ItemType Directory -Force -Path $source
-        Set-Content -LiteralPath (Join-Path $source 'SKILL.md') -Value "---`nname: example`n---"
+        $skillFile = Join-Path $source 'SKILL.md'
+        $null = New-Item -ItemType Directory -Force -Path (Join-Path $source 'scripts')
+        [System.IO.File]::WriteAllText($skillFile, "---`nname: example`n---`n")
+        [System.IO.File]::WriteAllText((Join-Path $source 'scripts/example.ps1'), "`$x = 1`n")
         git -C $source init --quiet
-        git -C $source add SKILL.md
+        git -C $source config core.autocrlf false
+        git -C $source add SKILL.md scripts
         git -C $source -c user.name=Test -c user.email=test@example.invalid commit --quiet -m 'initial'
-        git -C $source tag v2.3.4
-        git -C $source tag v2.3.4-rc.1
+        foreach ($tag in @('v2.3.4', 'v2.3.4-rc.1', 'V10.0.0', 'v010.0.0')) {
+            git -C $source tag $tag
+        }
         $head = git -C $source rev-parse HEAD
+        $readTag = { (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).Tag }
 
         & $installer -SourceRoot $source -TargetRoot $target
         $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
         $receipt.Tag | Should -Be 'v2.3.4'
         $receipt.Commit | Should -Be $head
         $receipt.SeenTags.'v2.3.4' | Should -Be $head
+
+        # An ignored file is copied but is not part of the release.
+        Set-Content -LiteralPath (Join-Path $source '.git/info/exclude') -Value '*.log'
+        Set-Content -LiteralPath (Join-Path $source 'scripts/debug.log') -Value 'debug'
+        & $installer -SourceRoot $source -TargetRoot $target -RemoveExtraFiles
+        & $readTag | Should -Be 'v1.0.0'
+        Remove-Item -LiteralPath (Join-Path $source 'scripts/debug.log')
+
+        # A checkout filter (autocrlf) changes the bytes, so they no longer match the tag.
+        git -C $source config core.autocrlf true
+        Remove-Item -LiteralPath $skillFile
+        git -C $source checkout -- SKILL.md
+        & $installer -SourceRoot $source -TargetRoot $target -RemoveExtraFiles
+        & $readTag | Should -Be 'v1.0.0'
+        git -C $source config core.autocrlf false
+        Remove-Item -LiteralPath $skillFile
+        git -C $source checkout -- SKILL.md
+        & $installer -SourceRoot $source -TargetRoot $target -RemoveExtraFiles
+        & $readTag | Should -Be 'v2.3.4'
 
         Add-Content -LiteralPath (Join-Path $source 'SKILL.md') -Value 'local change'
         & $installer -SourceRoot $source -TargetRoot $target

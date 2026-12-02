@@ -98,10 +98,16 @@ writes `.skills-utils-install.json` with file hashes, so the install can be
 updated later (see [Update](#update)).
 
 The receipt records the real version (for example `v1.3.0`) only when the
-skill files are a clean checkout of a stable release tag. To install a
-release, check out its tag first with `git checkout v1.3.0`. From a branch,
-an untagged commit, or with local changes, the receipt records the baseline
-`v1.0.0`, so the updater offers the latest stable release.
+copied files match a stable release tag byte for byte. In every other case it
+records the baseline `v1.0.0`, so the updater offers the latest stable
+release. That includes a branch, an untagged commit, local changes, extra
+untracked files, and line endings converted by `core.autocrlf` (the Git for
+Windows default). To record the real version, clone the release tag without
+line-ending conversion:
+
+```powershell
+git clone -c core.autocrlf=false --branch v1.3.0 https://github.com/dknn/skills-PSValidate.git
+```
 
 **Step 2** detects which agents are installed and adds a short rule to each
 one's global instruction file. The rule tells the agent to load the skill for

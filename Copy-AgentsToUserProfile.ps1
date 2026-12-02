@@ -12,39 +12,77 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 function Get-SourceRelease {
-    # Returns the stable release tag and commit when the copied skill content
-    # is a clean Git checkout of that tag; otherwise returns $null.
+    # Returns the stable release tag and commit of HEAD when the copied files are
+    # byte-for-byte the files in that commit; otherwise returns $null. Comparing
+    # bytes catches untracked or ignored files and checkout filters such as
+    # core.autocrlf, which skills-utils would otherwise reject on update.
     param(
         [Parameter(Mandatory)]
         [string]$Root,
 
         [Parameter(Mandatory)]
-        [string[]]$ContentPaths
+        [string[]]$ContentPaths,
+
+        [Parameter(Mandatory)]
+        [string[]]$Files
     )
 
     if ($null -eq (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
         return $null
     }
 
-    $Status = @(git -C $Root status --porcelain -- @ContentPaths 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $Status.Count -gt 0) {
-        return $null
-    }
-
+    # Same strict, case-sensitive SemVer filter as scripts/Get-NextSkillVersion.ps1.
+    $StablePattern = '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
     $Tags = @(git -C $Root tag --points-at HEAD 2>$null)
     if ($LASTEXITCODE -ne 0) {
         return $null
     }
 
-    $StableTags = @($Tags | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' })
+    $StableTags = @($Tags | Where-Object { $_ -cmatch $StablePattern })
     if ($StableTags.Count -eq 0) {
         return $null
     }
 
-    $Tag = $StableTags | Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
+    $Tag = $StableTags |
+        Sort-Object -Descending -Property @(
+            { [bigint]($_.Substring(1) -split '\.')[0] }
+            { [bigint]($_.Substring(1) -split '\.')[1] }
+            { [bigint]($_.Substring(1) -split '\.')[2] }
+        ) |
+        Select-Object -First 1
     $Commit = git -C $Root rev-parse HEAD 2>$null
     if ($LASTEXITCODE -ne 0) {
         return $null
+    }
+
+    $TreeOutput = (@(git -C $Root ls-tree -r -z HEAD -- @ContentPaths 2>$null) -join "`n")
+    if ($LASTEXITCODE -ne 0) {
+        return $null
+    }
+
+    $CommitBlobs = @{}
+    foreach ($Entry in @($TreeOutput.Split([char]0) | Where-Object { $_ })) {
+        $Meta, $EntryPath = $Entry -split "`t", 2
+        $null, $ObjectType, $ObjectId = $Meta -split ' '
+        if ($ObjectType -cne 'blob') {
+            return $null
+        }
+        $CommitBlobs[$EntryPath] = $ObjectId
+    }
+
+    if ($CommitBlobs.Count -ne $Files.Count) {
+        return $null
+    }
+
+    $FileHashes = @(git -C $Root hash-object --no-filters -- @Files 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $FileHashes.Count -ne $Files.Count) {
+        return $null
+    }
+
+    for ($Index = 0; $Index -lt $Files.Count; $Index++) {
+        if (-not $CommitBlobs.ContainsKey($Files[$Index]) -or $CommitBlobs[$Files[$Index]] -cne $FileHashes[$Index]) {
+            return $null
+        }
     }
 
     [pscustomobject]@{
@@ -114,13 +152,13 @@ foreach ($SourceFile in $SourceFiles) {
 # the v1.0.0 baseline, so skills-utils offers an update to the latest release.
 $ReleaseTag = "v1.0.0"
 $ReleaseCommit = "6f580ef2d4b805c3931ea8d649c127103b8f55c5"
-$Release = Get-SourceRelease -Root $ResolvedSourceRoot -ContentPaths (@("SKILL.md") + $SourceFolders)
+$Release = Get-SourceRelease -Root $ResolvedSourceRoot -ContentPaths (@("SKILL.md") + $SourceFolders) -Files @($ManagedFiles.PSBase.Keys)
 if ($null -ne $Release) {
     $ReleaseTag = $Release.Tag
     $ReleaseCommit = $Release.Commit
     Write-Host "Recording release ${ReleaseTag} ($ReleaseCommit)"
 } else {
-    Write-Host "Source is not a clean checkout of a release tag; recording baseline ${ReleaseTag}"
+    Write-Host "Source files do not match a stable release tag; recording baseline ${ReleaseTag}"
 }
 $ReceiptName = ".skills-utils-install.json"
 $SourceRelativePaths[$ReceiptName] = $true
