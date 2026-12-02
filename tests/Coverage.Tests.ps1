@@ -136,7 +136,7 @@ Describe 'Package and version operations' {
         $repoDir = Join-Path $TestDrive 'copilot-repo'
         $homeDir = Join-Path $TestDrive 'copilot-home'
         $promptsDir = Join-Path $TestDrive 'copilot-prompts'
-        $null = New-Item -ItemType Directory -Force -Path $repoDir, (Join-Path $homeDir '.copilot'), (Join-Path $homeDir 'AppData/Roaming/Code/User'), (Join-Path $homeDir '.codex'), (Join-Path $homeDir '.claude'), (Join-Path $homeDir '.gemini'), (Join-Path $homeDir '.agents/skills/powershell-validate')
+        $null = New-Item -ItemType Directory -Force -Path $repoDir, (Join-Path $homeDir '.copilot'), (Join-Path $homeDir 'AppData/Roaming/Code/User'), (Join-Path $homeDir '.codex'), (Join-Path $homeDir '.claude'), (Join-Path $homeDir '.gemini/config'), (Join-Path $homeDir '.agents/skills/powershell-validate')
         Set-Content -LiteralPath (Join-Path $homeDir '.agents/skills/powershell-validate/SKILL.md') -Value 'skill'
         Set-Content -LiteralPath (Join-Path $homeDir '.copilot/copilot-instructions.md') -Value '# Existing rule'
         Set-Content -LiteralPath (Join-Path $homeDir '.codex/AGENTS.md') -Value 'Always use powershell-validate for PowerShell work.'
@@ -147,7 +147,10 @@ Describe 'Package and version operations' {
         (Get-Content -LiteralPath (Join-Path $homeDir '.copilot/copilot-instructions.md') -Raw) | Should -Match 'Existing rule'
         (Get-Content -LiteralPath (Join-Path $promptsDir 'powershell.instructions.md') -Raw) | Should -Match 'applyTo:'
         Test-Path -LiteralPath (Join-Path $homeDir '.claude/skills/powershell-validate/SKILL.md') | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $homeDir '.copilot/skills/powershell-validate/SKILL.md') | Should -BeTrue
         Test-Path -LiteralPath (Join-Path $homeDir '.gemini/GEMINI.md') | Should -BeTrue
+        (Get-Content -LiteralPath (Join-Path $homeDir '.gemini/config/GEMINI.md') -Raw) | Should -Match '~/.gemini/config/skills/powershell-validate/SKILL.md'
+        Test-Path -LiteralPath (Join-Path $homeDir '.gemini/config/skills/powershell-validate/SKILL.md') | Should -BeTrue
         & $agentScript -RepositoryRoot $repoDir
         & $agentScript -RepositoryRoot $repoDir
         Test-Path -LiteralPath (Join-Path $repoDir '.github/copilot-instructions.md') | Should -BeTrue

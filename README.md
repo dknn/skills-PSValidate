@@ -25,6 +25,7 @@ You can also run the validator yourself, in a pre-commit hook, or in CI.
 - [Update](#update)
 - [Development](#development)
 - [Versions and releases](#versions-and-releases)
+- [Official documentation](#official-documentation)
 - [License](#license)
 
 ## What the validator checks
@@ -104,9 +105,10 @@ every PowerShell task and to run the validator before finishing:
 | --- | --- | --- |
 | Claude Code | `~/.claude` | `~/.claude/CLAUDE.md`, and copies the skill to `~/.claude/skills/powershell-validate` if it is missing |
 | Codex | `~/.codex` | `~/.codex/AGENTS.md` |
-| GitHub Copilot CLI | `~/.copilot` | `~/.copilot/copilot-instructions.md` |
-| VS Code Copilot | `AppData/Roaming/Code/User` | `prompts/powershell.instructions.md` (applies to `*.ps1`, `*.psm1`, `*.psd1`) |
-| Gemini / Antigravity | `~/.gemini` | `~/.gemini/GEMINI.md` |
+| GitHub Copilot | `~/.copilot` | `~/.copilot/copilot-instructions.md`, and copies the skill to `~/.copilot/skills/powershell-validate` if it is missing |
+| VS Code Copilot (Windows) | `AppData/Roaming/Code/User` | `prompts/powershell.instructions.md` (applies to `*.ps1`, `*.psm1`, `*.psd1`) |
+| Gemini CLI | `~/.gemini` | `~/.gemini/GEMINI.md` |
+| Google Antigravity | `~/.gemini/config` | `~/.gemini/config/GEMINI.md`, and copies the skill to `~/.gemini/config/skills/powershell-validate` if it is missing |
 
 The script only writes inside its own
 `<!-- powershell-validate:start -->` ... `<!-- powershell-validate:end -->`
@@ -172,15 +174,26 @@ The file `agents/openai.yaml` gives Codex the display name and a default prompt.
 **Copilot CLI** reads personal skills from `~/.agents/skills` or
 `~/.copilot/skills`, so step 1 is enough.
 
-- Run `/skills reload`, then `/skills info powershell-validate` to confirm
-  that Copilot found it.
-- Call it with `/powershell-validate`, or just ask for PowerShell work and
-  Copilot selects it when the request matches.
+- Run `/skills reload`, then `/skills get powershell-validate` (or
+  `/skills list`) to confirm that Copilot found it.
+- Name it in a prompt with a slash, for example
+  `Use the /powershell-validate skill to check deploy.ps1`, or just ask for
+  PowerShell work and Copilot selects it when the request matches.
 
-**Copilot in VS Code** uses the instruction file from step 2,
-`prompts/powershell.instructions.md` in your VS Code user folder. It applies
-to every `.ps1`, `.psm1`, and `.psd1` file, so Copilot Chat and agent mode
-follow the skill whenever they work on PowerShell.
+**Copilot in VS Code** (the Copilot agent harness) reads personal skills from
+`~/.copilot/skills`, not from `~/.agents/skills`. Step 2 copies the skill
+there when `~/.copilot` exists. If it did not exist when you ran step 2, add
+the copy yourself:
+
+```powershell
+pwsh -NoProfile -File ./Copy-AgentsToUserProfile.ps1 -TargetRoot (Join-Path $HOME ".copilot")
+```
+
+Then type `/` in the chat input to see the skill. On Windows, step 2 also
+writes `prompts/powershell.instructions.md` in the VS Code user folder
+(`%APPDATA%\Code\User`). VS Code only applies user-profile instructions in its
+older Local harness, which VS Code has deprecated, so do not rely on that file
+alone.
 
 **Copilot coding agent on GitHub.com** only sees what is in the repository.
 Use the [team repository install](#install-in-a-team-repository) below.
@@ -210,8 +223,12 @@ Where each agent looks for project skills:
 | Agent | Project skill folder |
 | --- | --- |
 | Codex | `.agents/skills` |
-| GitHub Copilot | `.agents/skills`, `.github/skills`, or `.claude/skills` |
+| GitHub Copilot (CLI and coding agent) | `.agents/skills`, `.github/skills`, or `.claude/skills` |
+| Copilot in VS Code | `.github/skills` |
 | Claude Code | `.claude/skills` only |
+
+The instruction files from step 2 name the skill's path, so an agent that
+follows them finds the skill even when its folder is not one the agent scans.
 
 For Claude Code, keep the skill in `.agents/skills` and add a junction (or a
 second copy) under `.claude/skills`. Run this from the repository root, and
@@ -255,9 +272,11 @@ and update with `$update-dknn-skills` from
 [skills-utils](https://github.com/dknn/skills-utils). It follows stable
 releases by default.
 
-To update by hand, pull this repository and run step 1 again. The Claude Code
-copy in `~/.claude/skills` is not replaced by step 2 once it exists, so update
-it too with `-TargetRoot (Join-Path $HOME ".claude")`, or use a junction.
+To update by hand, pull this repository and run step 1 again. Step 2 does not
+replace the copies in `~/.claude/skills`, `~/.copilot/skills`, and
+`~/.gemini/config/skills` once they exist, so update them too with
+`-TargetRoot` set to `~/.claude`, `~/.copilot`, or `~/.gemini/config`, or use
+junctions.
 
 ## Development
 
@@ -292,6 +311,16 @@ version to correct a release.
 
 `main` requires pull requests, passing checks, an up-to-date branch, and
 resolved conversations. Force pushes and deletion are blocked.
+
+## Official documentation
+
+- [Claude Code: skills](https://code.claude.com/docs/en/skills)
+- [Codex: build skills](https://learn.chatgpt.com/docs/build-skills)
+- [GitHub Copilot: about agent skills](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills)
+- [Copilot CLI: add skills](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills)
+- [VS Code: agent skills](https://code.visualstudio.com/docs/copilot/customization/agent-skills)
+- [Gemini CLI: agent skills](https://geminicli.com/docs/cli/skills/)
+- [Google Antigravity: agent skills](https://antigravity.google/docs/skills)
 
 ## License
 
