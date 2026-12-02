@@ -126,6 +126,40 @@ Describe 'Package and version operations' {
         Test-Path -LiteralPath $extra | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $target 'skills/example/.skills-utils-install.json') | Should -BeTrue
     }
+    It 'records the release tag only for a clean checkout of a stable tag' {
+        $installer = Join-Path $root 'Copy-AgentsToUserProfile.ps1'
+        $source = Join-Path $TestDrive 'tagged-source'
+        $target = Join-Path $TestDrive 'tagged-target'
+        $receiptPath = Join-Path $target 'skills/example/.skills-utils-install.json'
+        $null = New-Item -ItemType Directory -Force -Path $source
+        Set-Content -LiteralPath (Join-Path $source 'SKILL.md') -Value "---`nname: example`n---"
+        git -C $source init --quiet
+        git -C $source add SKILL.md
+        git -C $source -c user.name=Test -c user.email=test@example.invalid commit --quiet -m 'initial'
+        git -C $source tag v2.3.4
+        git -C $source tag v2.3.4-rc.1
+        $head = git -C $source rev-parse HEAD
+
+        & $installer -SourceRoot $source -TargetRoot $target
+        $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+        $receipt.Tag | Should -Be 'v2.3.4'
+        $receipt.Commit | Should -Be $head
+        $receipt.SeenTags.'v2.3.4' | Should -Be $head
+
+        Add-Content -LiteralPath (Join-Path $source 'SKILL.md') -Value 'local change'
+        & $installer -SourceRoot $source -TargetRoot $target
+        (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).Tag | Should -Be 'v1.0.0'
+
+        git -C $source -c user.name=Test -c user.email=test@example.invalid commit --quiet -am 'feat: unreleased'
+        & $installer -SourceRoot $source -TargetRoot $target
+        (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).Tag | Should -Be 'v1.0.0'
+
+        $plain = Join-Path $TestDrive 'plain-source'
+        $null = New-Item -ItemType Directory -Force -Path $plain
+        Set-Content -LiteralPath (Join-Path $plain 'SKILL.md') -Value "---`nname: example`n---"
+        & $installer -SourceRoot $plain -TargetRoot $target
+        (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).Tag | Should -Be 'v1.0.0'
+    }
     It 'installs from the repository wrapper' {
         & (Join-Path $root 'Copy-AgentsToUserProfile.ps1') -TargetRoot (Join-Path $TestDrive 'wrapper')
         Test-Path -LiteralPath (Join-Path $TestDrive 'wrapper/skills/powershell-validate/SKILL.md') | Should -BeTrue

@@ -97,6 +97,12 @@ overwritten; other files are kept unless you pass `-RemoveExtraFiles`. It also
 writes `.skills-utils-install.json` with file hashes, so the install can be
 updated later (see [Update](#update)).
 
+The receipt records the real version (for example `v1.3.0`) only when the
+skill files are a clean checkout of a stable release tag. To install a
+release, check out its tag first with `git checkout v1.3.0`. From a branch,
+an untagged commit, or with local changes, the receipt records the baseline
+`v1.0.0`, so the updater offers the latest stable release.
+
 **Step 2** detects which agents are installed and adds a short rule to each
 one's global instruction file. The rule tells the agent to load the skill for
 every PowerShell task and to run the validator before finishing:
